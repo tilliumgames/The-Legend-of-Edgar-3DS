@@ -1,0 +1,77 @@
+# The Legend of Edgar - Nintendo 3DS build (devkitARM + SDL2 for 3DS)
+#   make -f makefile.3ds        -> edgar.3dsx  (Homebrew Launcher)
+#   make -f makefile.3ds cia    -> edgar.cia   (install with FBI)
+
+DEVKITPRO ?= /opt/devkitpro
+DEVKITARM ?= $(DEVKITPRO)/devkitARM
+PORTLIBS  := $(DEVKITPRO)/portlibs/3ds
+CTRULIB   := $(DEVKITPRO)/libctru
+export PATH := $(DEVKITARM)/bin:$(DEVKITPRO)/tools/bin:$(PORTLIBS)/bin:$(PATH)
+
+TARGET     := edgar
+TITLE      := The Legend of Edgar
+DESC       := 2D platformer (3DS port)
+AUTHOR     := Parallel Realities / 3DS port
+VERSION    := 1.38
+
+MAKEROM    ?= tools/bin/makerom
+BANNERTOOL ?= tools/bin/bannertool
+
+CC      := arm-none-eabi-gcc
+PKGCONF := $(PORTLIBS)/bin/arm-none-eabi-pkg-config
+
+ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+DEFS   := -D__3DS__ -DUNIX=1 -DVERSION=$(VERSION) -DRELEASE=1 -DDEV=0 \
+          -DINSTALL_PATH=\"sdmc:/3ds/edgar/\" -DLOCALE_DIR=\"sdmc:/3ds/edgar/locale\"
+CFLAGS := -g -O2 -ffunction-sections -mword-relocations $(ARCH) $(DEFS) \
+          -I$(CTRULIB)/include -I$(PORTLIBS)/include -I$(PORTLIBS)/include/SDL2 -Isrc -w
+LDFLAGS := -specs=3dsx.specs -g $(ARCH) -L$(CTRULIB)/lib -L$(PORTLIBS)/lib
+# pkg-config knows the full static dependency chain of the SDL2 libraries
+SDLLIBS := $(shell $(PKGCONF) --static --libs sdl2 SDL2_mixer SDL2_image SDL2_ttf 2>/dev/null)
+ifeq ($(strip $(SDLLIBS)),)
+SDLLIBS := -lSDL2_mixer -lSDL2_image -lSDL2_ttf -lSDL2 -lfreetype -lpng -lz -lm
+endif
+LIBS := $(SDLLIBS) -lz -lm -lcitro3d -lctru
+
+# everything except the map editor and the asset tools
+EXCLUDE := src/draw_editor.c src/main_editor.c src/cursor.c src/pak_creator.c \
+           src/po_creator.c src/tile_creator.c src/strtok_r.c
+SRC := $(filter-out $(EXCLUDE),$(shell find src -name '*.c'))
+OBJ := $(patsubst src/%.c,build/%.o,$(SRC))
+
+all: $(TARGET).3dsx
+cia: $(TARGET).cia
+
+build/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(TARGET).elf: $(OBJ)
+	$(CC) $(LDFLAGS) $(OBJ) $(LIBS) -o $@
+
+build/icon.icn: 3ds/icon.png
+	@mkdir -p build
+	smdhtool --create "$(TITLE)" "$(DESC)" "$(AUTHOR)" 3ds/icon.png $@
+
+build/banner.bnr: 3ds/banner.png 3ds/audio.wav
+	@mkdir -p build
+	$(BANNERTOOL) makebanner -i 3ds/banner.png -a 3ds/audio.wav -o $@
+
+$(TARGET).3dsx: $(TARGET).elf build/icon.icn
+	3dsxtool $< $@ --smdh=build/icon.icn
+
+$(TARGET).cia: $(TARGET).elf 3ds/app.rsf build/icon.icn build/banner.bnr
+	$(MAKEROM) -f cia -o $@ -elf $(TARGET).elf -rsf 3ds/app.rsf -icon build/icon.icn -banner build/banner.bnr -exefslogo -target t
+
+# translations -> sdcard-extras/locale/<lang>/LC_MESSAGES/edgar.mo  (needs gettext's msgfmt)
+locale:
+	@for f in locale/*.po; do \
+		l=$$(basename $$f .po); mkdir -p sdcard-extras/locale/$$l/LC_MESSAGES; \
+		msgfmt -o sdcard-extras/locale/$$l/LC_MESSAGES/edgar.mo $$f; \
+	done
+
+clean:
+	rm -rf build $(TARGET).elf $(TARGET).3dsx $(TARGET).cia sdcard-extras
+
+-include $(OBJ:.o=.d)
+.PHONY: all cia clean locale
